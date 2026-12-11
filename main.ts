@@ -1,5 +1,5 @@
 // Node 22.18+, standard library only. The same engine evaluates browser and board rows.
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -28,15 +28,29 @@ function usable(dir: string) {
 }
 // Only plain-named files may reach the dossier: skip dot files and AppleDouble litter.
 const PLAIN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+// /bot is mounted read-only with mode 0444, and a copy keeps its source's mode, so every copy
+// made into /output has to be opened back up: the grader reads it as another user, and a later
+// write over one of these copies (dashboard/data.js) fails EACCES while the mode stays read-only.
+function copyIn(from: string, to: string) {
+  cpSync(from, to);
+  chmodSync(to, 0o644);
+}
 function copyPlain(from: string, to: string) {
   mkdirSync(to, { recursive: true });
+  try { chmodSync(to, 0o755); } catch { /* a directory we cannot open is rare; the write below says so */ }
   for (const e of readdirSync(from, { withFileTypes: true })) {
     if (!PLAIN.test(e.name)) continue;
     if (e.isDirectory()) copyPlain(join(from, e.name), join(to, e.name));
-    else if (e.isFile()) cpSync(join(from, e.name), join(to, e.name));
+    else if (e.isFile()) copyIn(join(from, e.name), join(to, e.name));
   }
 }
-const inputPath = option('input', existsSync('/input/snapshot.json') ? '/input/snapshot.json' : join(root, 'input/snapshot.json'));
+// The grader names its data through MAKEFUN_INPUT_DIR as well as the /input mount; take either,
+// and keep the repository's own copy for a local run where neither exists.
+const envInput = process.env.MAKEFUN_INPUT_DIR;
+const defaultInput = existsSync('/input/snapshot.json') ? '/input/snapshot.json'
+  : envInput && existsSync(join(envInput, 'snapshot.json')) ? join(envInput, 'snapshot.json')
+  : join(root, 'input/snapshot.json');
+const inputPath = option('input', defaultInput);
 // A snapshot from another phase need not match this one's shape; rank what it does hold, and never exit non-zero over it.
 function readSnapshot() {
   const file = inputPath.endsWith('.json') ? inputPath : join(inputPath, 'snapshot.json');
